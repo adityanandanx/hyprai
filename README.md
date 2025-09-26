@@ -50,6 +50,19 @@ TOOLS = [do_something]
 - hyprland-wiki is a reference mirror. Do not modify it here.
 - To change the browser, set HYPRAI_BROWSER or edit DEFAULT_BROWSER in `hyprai/config.py`.
 
+## Bluetooth Controls
+
+Requirements: `bluetoothctl` (BlueZ). On most distros install the bluez/bluez-utils package.
+
+Examples you can ask the agent:
+
+- "bluetooth power on" / "bluetooth power off"
+- "enable bluetooth scan" / "disable bluetooth scan"
+- "list bluetooth devices" / "list paired bluetooth devices"
+- "connect bluetooth to WH-1000XM4" (name substring) or by MAC
+- "disconnect bluetooth from WH-1000XM4"
+- "pair bluetooth WH-1000XM4" / "trust bluetooth WH-1000XM4" / "remove bluetooth WH-1000XM4"
+
 ## Spotify Web API
 
 To enable advanced Spotify tools (search, play by query/device):
@@ -73,3 +86,15 @@ Examples you can ask the agent:
 - "play spotify query never gonna give you up"
 - "play the best playlist for lofi coding"
 - "pause spotify" / "next track" / "previous track"
+
+## Memory (JSON store)
+
+The agent can remember facts in a JSON store at `~/.config/hyprai/memory.json`.
+
+Examples you can ask the agent:
+
+- "remember: my earpods name is JBL WAVE BEAM" (or just say the sentence)
+- "what is my earpods name?"
+- "find memory for earpods"
+- "set earpods color to black"
+- "delete earpods.color" or "delete color of earpods"

@@ -17,6 +17,8 @@ MODULES = [
     "hyprai.tools.apps",
     "hyprai.tools.spotify",
     "hyprai.tools.spotify_web",
+    "hyprai.tools.bluetooth",
+    "hyprai.tools.memory",
 ]
 
 
