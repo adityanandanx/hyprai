@@ -14,6 +14,9 @@ from langchain_core.chat_history import InMemoryChatMessageHistory
 
 from hyprai.config import load_env, ensure_google_api_key
 from hyprai.tools import get_all_tools
+from langchain_core.tools import tool
+from langchain_mcp_adapters.tools import to_fastmcp
+from mcp.server.fastmcp import FastMCP
 
 
 PROMPT_TEMPLATE = (
@@ -111,3 +114,10 @@ def run_cli() -> None:
             break
         except Exception as e:  # noqa: BLE001 - surface exceptions in CLI
             print(f"An error occurred: {e}")
+
+
+def run_mcp() -> None:
+    tools = get_all_tools()
+    fastmcp_tools = [to_fastmcp(tool) for tool in tools]
+    mcp = FastMCP("HyprAI Tools", tools=fastmcp_tools)
+    mcp.run(transport="stdio")

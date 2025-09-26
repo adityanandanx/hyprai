@@ -50,6 +50,40 @@ def _parse_args_map(raw: Optional[str]) -> Dict[str, Any]:
     return out
 
 
+def _normalize_optional_arg(value: Optional[Any], expected_key: str) -> Optional[str]:
+    """Normalize optional agent-provided parameters that may be key=value or quoted values."""
+    if value is None:
+        return None
+    cleaned = clean_kv_input(value, expected_key=expected_key)
+    cleaned = strip_wrapping_quotes(cleaned).strip()
+    return cleaned or None
+
+
+def _parse_shuffle_arg(value: Optional[Any]) -> Optional[bool]:
+    """Parse shuffle arguments supporting on/off, true/false, yes/no, 1/0."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    normalized = _normalize_optional_arg(value, expected_key="shuffle")
+    if normalized is None:
+        return None
+    return _parse_bool(normalized)
+
+
+def _parse_repeat_arg(value: Optional[Any]) -> Optional[str]:
+    """Parse repeat arguments supporting off/track/context."""
+    if value is None:
+        return None
+    normalized = _normalize_optional_arg(value, expected_key="repeat")
+    if not normalized:
+        return None
+    mode = normalized.lower()
+    if mode in {"off", "track", "context"}:
+        return mode
+    return None
+
+
 @tool
 def spotify_search(query: str, type: str = "track", limit: int = 5) -> str:
     """Search Spotify for tracks, artists, albums, or playlists and return summarized results.
@@ -106,14 +140,43 @@ def spotify_search(query: str, type: str = "track", limit: int = 5) -> str:
 
 
 @tool
-def spotify_play_uri(uri_or_url: str, device: Optional[str] = None) -> str:
-    """Start playback for a Spotify URI/URL (track/album/playlist). Optionally target a device by name/id."""
+def spotify_play_uri(
+    uri_or_url: str,
+    device: Optional[str] = None,
+    shuffle: Optional[str] = None,
+    repeat: Optional[str] = None,
+) -> str:
+    """Start playback for a Spotify URI/URL (track/album/playlist). Optionally target a device by name/id.
+
+    - shuffle: optional bool-like (on/off, true/false, yes/no, 1/0) to set shuffle before starting
+    - repeat: optional repeat mode ('off', 'track', 'context') to set before starting
+    """
     # Sanitize inputs like uri_or_url="spotify:track:..." from agent
     uri = normalize_uri(clean_kv_input(uri_or_url, expected_key="uri_or_url"))
     sp = build_spotify_client()
     device_id = pick_device(sp, preferred=device)
     if not device_id:
         return _err("No active Spotify devices available. Open Spotify on a device.")
+
+    # Handle shuffle setting if provided
+    shuffle_choice = _parse_shuffle_arg(shuffle)
+    if shuffle is not None and shuffle_choice is None:
+        return _err("Invalid shuffle value. Use on/off, true/false, yes/no, or 1/0.")
+    if shuffle_choice is not None:
+        try:
+            sp.shuffle(shuffle_choice, device_id=device_id)
+        except Exception as e:
+            return _err(str(e))
+
+    # Handle repeat setting if provided
+    repeat_mode = _parse_repeat_arg(repeat)
+    if repeat and repeat_mode is None:
+        return _err("Invalid repeat value. Use 'off', 'track', or 'context'.")
+    if repeat_mode:
+        try:
+            sp.repeat(repeat_mode, device_id=device_id)
+        except Exception as e:
+            return _err(str(e))
 
     try:
         if ":track:" in uri:
@@ -126,12 +189,42 @@ def spotify_play_uri(uri_or_url: str, device: Optional[str] = None) -> str:
 
 
 @tool
-def spotify_play_query(query: str, device: Optional[str] = None) -> str:
-    """Search the best matching track for a query and start playback on the chosen device."""
+def spotify_play_query(
+    query: str,
+    device: Optional[str] = None,
+    shuffle: Optional[str] = None,
+    repeat: Optional[str] = None,
+) -> str:
+    """Search the best matching track for a query and start playback on the chosen device.
+
+    - shuffle: optional bool-like (on/off, true/false, yes/no, 1/0) to set shuffle before starting
+    - repeat: optional repeat mode ('off', 'track', 'context') to set before starting
+    """
     sp = build_spotify_client()
     device_id = pick_device(sp, preferred=device)
     if not device_id:
         return _err("No active Spotify devices available. Open Spotify on a device.")
+
+    # Handle shuffle setting if provided
+    shuffle_choice = _parse_shuffle_arg(shuffle)
+    if shuffle is not None and shuffle_choice is None:
+        return _err("Invalid shuffle value. Use on/off, true/false, yes/no, or 1/0.")
+    if shuffle_choice is not None:
+        try:
+            sp.shuffle(shuffle_choice, device_id=device_id)
+        except Exception as e:
+            return _err(str(e))
+
+    # Handle repeat setting if provided
+    repeat_mode = _parse_repeat_arg(repeat)
+    if repeat and repeat_mode is None:
+        return _err("Invalid repeat value. Use 'off', 'track', or 'context'.")
+    if repeat_mode:
+        try:
+            sp.repeat(repeat_mode, device_id=device_id)
+        except Exception as e:
+            return _err(str(e))
+
     # Sanitize query like query="blinding lights"
     q = strip_wrapping_quotes(clean_kv_input(query, expected_key="query"))
     res = sp.search(q=q, type="track", limit=1) or {}
@@ -207,27 +300,91 @@ def spotify_transfer(device: str) -> str:
     return _ok(f"Transferred playback to {device_id}")
 
 
-TOOLS = [
-    spotify_search,
-    spotify_play_uri,
-    spotify_play_query,
-    spotify_pause,
-    spotify_resume,
-    spotify_next,
-    spotify_previous,
-    spotify_list_devices,
-    spotify_transfer,
-]
-
-
-# New tool: play the best playlist for a query
 @tool
-def spotify_play_best_playlist(query: str, device: Optional[str] = None) -> str:
-    """Search for playlists by query and start the top result on the chosen device."""
+def spotify_shuffle(state: str, device: Optional[str] = None) -> str:
+    """Enable or disable shuffle playback.
+
+    - state: 'on' or 'off' to enable/disable shuffle
+    - device: optional device name/id preference
+    """
     sp = build_spotify_client()
     device_id = pick_device(sp, preferred=device)
     if not device_id:
         return _err("No active Spotify devices available. Open Spotify on a device.")
+
+    s = state.lower().strip()
+    if s not in {"on", "off"}:
+        return _err("Invalid state. Use 'on' or 'off'.")
+
+    shuffle_enabled = s == "on"
+    try:
+        sp.shuffle(shuffle_enabled, device_id=device_id)
+        return _ok(f"Shuffle {'enabled' if shuffle_enabled else 'disabled'}")
+    except Exception as e:
+        return _err(str(e))
+
+
+@tool
+def spotify_repeat(state: str, device: Optional[str] = None) -> str:
+    """Set repeat mode for playback.
+
+    - state: 'off' (no repeat), 'track' (repeat current track), 'context' (repeat current playlist/album/artist)
+    - device: optional device name/id preference
+    """
+    sp = build_spotify_client()
+    device_id = pick_device(sp, preferred=device)
+    if not device_id:
+        return _err("No active Spotify devices available. Open Spotify on a device.")
+
+    s = state.lower().strip()
+    if s not in {"off", "track", "context"}:
+        return _err("Invalid state. Use 'off', 'track', or 'context'.")
+
+    try:
+        sp.repeat(s, device_id=device_id)
+        return _ok(f"Repeat set to {s}")
+    except Exception as e:
+        return _err(str(e))
+
+
+# New tool: play the best playlist for a query
+@tool
+def spotify_play_best_playlist(
+    query: str,
+    device: Optional[str] = None,
+    shuffle: Optional[str] = None,
+    repeat: Optional[str] = None,
+) -> str:
+    """Search for playlists by query and start the top result on the chosen device.
+
+    - shuffle: optional bool-like (on/off, true/false, yes/no, 1/0) to set shuffle before starting
+    - repeat: optional repeat mode ('off', 'track', 'context') to set before starting
+    """
+    sp = build_spotify_client()
+    device_id = pick_device(sp, preferred=device)
+    if not device_id:
+        return _err("No active Spotify devices available. Open Spotify on a device.")
+
+    # Handle shuffle setting if provided
+    shuffle_choice = _parse_shuffle_arg(shuffle)
+    if shuffle is not None and shuffle_choice is None:
+        return _err("Invalid shuffle value. Use on/off, true/false, yes/no, or 1/0.")
+    if shuffle_choice is not None:
+        try:
+            sp.shuffle(shuffle_choice, device_id=device_id)
+        except Exception as e:
+            return _err(str(e))
+
+    # Handle repeat setting if provided
+    repeat_mode = _parse_repeat_arg(repeat)
+    if repeat and repeat_mode is None:
+        return _err("Invalid repeat value. Use 'off', 'track', or 'context'.")
+    if repeat_mode:
+        try:
+            sp.repeat(repeat_mode, device_id=device_id)
+        except Exception as e:
+            return _err(str(e))
+
     q = strip_wrapping_quotes(clean_kv_input(query, expected_key="query"))
     try:
         res = sp.search(q=q, type="playlist", limit=1) or {}
@@ -256,6 +413,19 @@ def spotify_play_best_playlist(query: str, device: Optional[str] = None) -> str:
 
 
 # Append to registry
+TOOLS = [
+    spotify_search,
+    spotify_play_uri,
+    spotify_play_query,
+    spotify_pause,
+    spotify_resume,
+    spotify_next,
+    spotify_previous,
+    spotify_list_devices,
+    spotify_transfer,
+    spotify_shuffle,
+    spotify_repeat,
+]
 TOOLS.append(spotify_play_best_playlist)
 
 
@@ -302,16 +472,43 @@ def spotify_list_my_playlists(params: str = "") -> str:
 
 
 @tool
-def spotify_play_my_playlist(name_or_index: str, device: Optional[str] = None) -> str:
+def spotify_play_my_playlist(
+    name_or_index: str,
+    device: Optional[str] = None,
+    shuffle: Optional[str] = None,
+    repeat: Optional[str] = None,
+) -> str:
     """Play one of your playlists by name substring or numeric index from spotify_list_my_playlists.
 
     - name_or_index: string to match in playlist name (case-insensitive) or integer index as returned by spotify_list_my_playlists
     - device: optional device name/id preference
+    - shuffle: optional bool-like (on/off, true/false, yes/no, 1/0) to set shuffle before starting
+    - repeat: optional repeat mode ('off', 'track', 'context') to set before starting
     """
     sp = build_spotify_client()
     device_id = pick_device(sp, preferred=device)
     if not device_id:
         return _err("No active Spotify devices available. Open Spotify on a device.")
+
+    # Handle shuffle setting if provided
+    shuffle_choice = _parse_shuffle_arg(shuffle)
+    if shuffle is not None and shuffle_choice is None:
+        return _err("Invalid shuffle value. Use on/off, true/false, yes/no, or 1/0.")
+    if shuffle_choice is not None:
+        try:
+            sp.shuffle(shuffle_choice, device_id=device_id)
+        except Exception as e:
+            return _err(str(e))
+
+    # Handle repeat setting if provided
+    repeat_mode = _parse_repeat_arg(repeat)
+    if repeat and repeat_mode is None:
+        return _err("Invalid repeat value. Use 'off', 'track', or 'context'.")
+    if repeat_mode:
+        try:
+            sp.repeat(repeat_mode, device_id=device_id)
+        except Exception as e:
+            return _err(str(e))
 
     # Try parse index
     idx: Optional[int] = None
@@ -389,13 +586,15 @@ def spotify_play_artist(
     mode: str = "context",
     device: Optional[str] = None,
     shuffle: Optional[str] = None,
+    repeat: Optional[str] = None,
 ) -> str:
     """Play an artist's music continuously.
 
     - query: artist name (e.g., "Kishore Kumar")
     - mode: 'context' (default, continuous artist context) or 'top' (artist's top tracks)
     - device: optional device name/id preference
-    - shuffle: optional bool-like (true/false) to enable/disable shuffle before starting
+    - shuffle: optional bool-like (on/off, true/false, yes/no, 1/0) to set shuffle before starting
+    - repeat: optional repeat mode ('off', 'track', 'context') to set before starting
     """
     sp = build_spotify_client()
     device_id = pick_device(sp, preferred=device)
@@ -419,12 +618,24 @@ def spotify_play_artist(
         return _err("Missing artist id/uri.")
 
     # Handle shuffle setting if provided
-    try:
-        sh = _parse_bool(shuffle)
-        if sh is not None:
-            sp.shuffle(sh, device_id=device_id)
-    except Exception:
-        pass
+    shuffle_choice = _parse_shuffle_arg(shuffle)
+    if shuffle is not None and shuffle_choice is None:
+        return _err("Invalid shuffle value. Use on/off, true/false, yes/no, or 1/0.")
+    if shuffle_choice is not None:
+        try:
+            sp.shuffle(shuffle_choice, device_id=device_id)
+        except Exception as e:
+            return _err(str(e))
+
+    # Handle repeat setting if provided
+    repeat_mode = _parse_repeat_arg(repeat)
+    if repeat and repeat_mode is None:
+        return _err("Invalid repeat value. Use 'off', 'track', or 'context'.")
+    if repeat_mode:
+        try:
+            sp.repeat(repeat_mode, device_id=device_id)
+        except Exception as e:
+            return _err(str(e))
 
     m = (mode or "context").lower()
     try:
