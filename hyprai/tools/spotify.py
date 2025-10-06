@@ -158,7 +158,16 @@ def spotify_control(action: str) -> str:
     - Uses Spotify Web API when authenticated; falls back to local playerctl if API fails.
     - "stop" maps to pause.
     """
-    return control_spotify(action)
+    # Normalize inputs like "action=status" or quoted values
+    try:
+        from hyprai.utils.spotify import clean_kv_input, strip_wrapping_quotes
+
+        normalized = strip_wrapping_quotes(
+            clean_kv_input(action, expected_key="action")
+        ).strip()
+    except Exception:
+        normalized = action
+    return control_spotify(normalized)
 
 
 TOOLS = [spotify_control]

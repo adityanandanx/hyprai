@@ -21,6 +21,12 @@ uv sync
 python main.py
 ```
 
+To launch the QtQuick UI assistant instead of the CLI:
+
+```bash
+python -c "from hyprai.ui import run; raise SystemExit(run())"
+```
+
 ## Config
 
 - .env (optional): set GOOGLE_API_KEY and HYPRAI_BROWSER
@@ -49,6 +55,12 @@ TOOLS = [do_something]
 
 - hyprland-wiki is a reference mirror. Do not modify it here.
 - To change the browser, set HYPRAI_BROWSER or edit DEFAULT_BROWSER in `hyprai/config.py`.
+
+### QtQuick UI Notes
+
+- Requires Qt libraries via PySide6 (already listed in `pyproject.toml`).
+- Ensure `GOOGLE_API_KEY` is set in your environment or `.env` file; the UI won't prompt.
+- On Wayland/Hyprland, the UI is a simple chat window that wires to the same agent tools.
 
 ## Bluetooth Controls
 

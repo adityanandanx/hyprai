@@ -18,6 +18,7 @@ from langchain_core.tools import tool
 from langchain_mcp_adapters.tools import to_fastmcp
 from mcp.server.fastmcp import FastMCP
 
+from hyprai.utils.logging import setup_logging, get_logger
 
 PROMPT_TEMPLATE = (
     """
@@ -43,33 +44,46 @@ Thought: I now know the final answer
 Final Answer: the final answer to the original input question
 
 Begin!
-
-Question: {input}
-Thought: {agent_scratchpad}
 """
 ).strip()
 
 
-def build_agent_executor() -> Any:
+def build_agent_executor(prompt_google: bool = True) -> Any:
+    """Create a LangChain ReAct agent executor with optional API key prompting.
+
+    Args:
+        prompt_google: If True, interactively prompt for GOOGLE_API_KEY when missing.
+            Set to False for non-interactive contexts like GUI apps.
+    """
+    # Initialize config and logging early
     load_env()
-    ensure_google_api_key(prompt=True)
+    setup_logging()
+    log = get_logger(__name__)
+    log.debug("Building agent executor (prompt_google=%s)", prompt_google)
+    ensure_google_api_key(prompt=prompt_google)
 
     llm = init_chat_model("gemini-2.5-flash", model_provider="google_genai")
     tools = get_all_tools()
+    log.debug("Loaded %d tools", len(tools))
 
     # Convert to a chat prompt that supports message history
     chat_prompt = ChatPromptTemplate.from_messages(
         [
             ("system", PROMPT_TEMPLATE),
             MessagesPlaceholder(variable_name="chat_history"),
-            ("human", "Question: {input}\n{agent_scratchpad}"),
+            ("human", "{input}\n\n{agent_scratchpad}"),
         ]
     )
 
     agent = create_react_agent(llm, tools, chat_prompt)
     executor = AgentExecutor(
-        agent=agent, tools=tools, verbose=True, handle_parsing_errors=True
+        agent=agent,
+        tools=tools,
+        verbose=True,
+        handle_parsing_errors=True,
+        max_iterations=5,
     )
+    log.debug("AgentExecutor created with max_iterations=5")
 
     # Simple in-memory chat history store keyed by session_id
     store: Dict[str, InMemoryChatMessageHistory] = {}
@@ -90,6 +104,8 @@ def build_agent_executor() -> Any:
 
 
 def run_cli() -> None:
+    setup_logging()
+    log = get_logger(__name__)
     print("Initializing Hyprland AI Agent...")
     agent_executor = build_agent_executor()
     print("Hyprland AI Agent is ready. Type your commands below.")
@@ -104,20 +120,27 @@ def run_cli() -> None:
             if not user_input:
                 continue
             # Single-session CLI memory
+            log.info("CLI user input: %s", user_input)
             response = agent_executor.invoke(
                 {"input": user_input},
                 config={"configurable": {"session_id": "cli"}},
             )
-            print(f"Agent: {response['output']}")
+            output = response.get("output") if isinstance(response, dict) else response
+            log.info("CLI agent output: %s", output)
+            print(f"Agent: {output}")
         except (KeyboardInterrupt, EOFError):
             print("\nExiting agent...")
             break
         except Exception as e:  # noqa: BLE001 - surface exceptions in CLI
+            log.exception("An error occurred in CLI loop")
             print(f"An error occurred: {e}")
 
 
 def run_mcp() -> None:
+    setup_logging()
+    log = get_logger(__name__)
     tools = get_all_tools()
     fastmcp_tools = [to_fastmcp(tool) for tool in tools]
     mcp = FastMCP("HyprAI Tools", tools=fastmcp_tools)
+    log.info("Starting FastMCP with %d tools", len(fastmcp_tools))
     mcp.run(transport="stdio")

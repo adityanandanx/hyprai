@@ -13,13 +13,18 @@ from hyprai.utils.spotify import (
     strip_wrapping_quotes,
 )
 from hyprai.tools.spotify import control_spotify
+from hyprai.utils.logging import get_logger
+
+log = get_logger(__name__)
 
 
 def _ok(msg: str) -> str:
+    log.debug("OK: %s", msg)
     return msg
 
 
 def _err(msg: str) -> str:
+    log.error("%s", msg)
     return f"Error: {msg}"
 
 
@@ -32,6 +37,7 @@ def _parse_args_map(raw: Optional[str]) -> Dict[str, Any]:
       "limit=25, offset=10" -> {"limit": "25", "offset": "10"}
     """
     if not raw:
+        log.debug("_parse_args_map: empty input")
         return {}
     s = str(raw).strip()
     # Try JSON first
@@ -40,13 +46,15 @@ def _parse_args_map(raw: Optional[str]) -> Dict[str, Any]:
             data = json.loads(s)
             return data if isinstance(data, dict) else {}
         except Exception:
-            pass
+            log.debug("_parse_args_map: JSON parse failed, falling back to CSV k=v")
     # Fallback: parse key=value pairs separated by commas
     out: Dict[str, Any] = {}
     for part in [p.strip() for p in s.split(",") if p.strip()]:
         if "=" in part:
             k, v = part.split("=", 1)
             out[k.strip()] = strip_wrapping_quotes(v.strip())
+        else:
+            log.debug("_parse_args_map: skipping non k=v segment: %s", part)
     return out
 
 
@@ -95,9 +103,11 @@ def spotify_search(query: str, type: str = "track", limit: int = 5) -> str:
     if t not in {"track", "artist", "album", "playlist"}:
         return _err("Invalid type. Use track|artist|album|playlist.")
     limit = max(1, min(int(limit), 25))
+    log.debug("spotify_search: type=%s limit=%s", t, limit)
     sp = build_spotify_client()
     # Sanitize query to avoid quoted key=value patterns from the agent
     q = strip_wrapping_quotes(clean_kv_input(query, expected_key="query"))
+    log.debug("spotify_search: query=%s", q)
     res = sp.search(q=q, type=t, limit=limit) or {}
     container = res.get(f"{t}s", {}) if isinstance(res, dict) else {}
     items = container.get("items", []) if isinstance(container, dict) else []
@@ -136,6 +146,7 @@ def spotify_search(query: str, type: str = "track", limit: int = 5) -> str:
                     "tracks_total": (it.get("tracks", {}) or {}).get("total"),
                 }
             )
+    log.debug("spotify_search: returned %d items", len(simplified))
     return str(simplified)
 
 
@@ -157,6 +168,7 @@ def spotify_play_uri(
     device_id = pick_device(sp, preferred=device)
     if not device_id:
         return _err("No active Spotify devices available. Open Spotify on a device.")
+    log.debug("spotify_play_uri: device_id=%s uri=%s", device_id, uri)
 
     # Handle shuffle setting if provided
     shuffle_choice = _parse_shuffle_arg(shuffle)
@@ -166,6 +178,7 @@ def spotify_play_uri(
         try:
             sp.shuffle(shuffle_choice, device_id=device_id)
         except Exception as e:
+            log.exception("spotify_play_uri: shuffle failed")
             return _err(str(e))
 
     # Handle repeat setting if provided
@@ -176,6 +189,7 @@ def spotify_play_uri(
         try:
             sp.repeat(repeat_mode, device_id=device_id)
         except Exception as e:
+            log.exception("spotify_play_uri: repeat failed")
             return _err(str(e))
 
     try:
@@ -185,6 +199,7 @@ def spotify_play_uri(
             sp.start_playback(device_id=device_id, context_uri=uri)
         return _ok(f"Playing: {uri}")
     except Exception as e:  # spotipy.SpotifyException or HTTP errors
+        log.exception("spotify_play_uri: start_playback failed")
         return _err(str(e))
 
 
@@ -204,6 +219,7 @@ def spotify_play_query(
     device_id = pick_device(sp, preferred=device)
     if not device_id:
         return _err("No active Spotify devices available. Open Spotify on a device.")
+    log.debug("spotify_play_query: device_id=%s", device_id)
 
     # Handle shuffle setting if provided
     shuffle_choice = _parse_shuffle_arg(shuffle)
@@ -213,6 +229,7 @@ def spotify_play_query(
         try:
             sp.shuffle(shuffle_choice, device_id=device_id)
         except Exception as e:
+            log.exception("spotify_play_query: shuffle failed")
             return _err(str(e))
 
     # Handle repeat setting if provided
@@ -223,6 +240,7 @@ def spotify_play_query(
         try:
             sp.repeat(repeat_mode, device_id=device_id)
         except Exception as e:
+            log.exception("spotify_play_query: repeat failed")
             return _err(str(e))
 
     # Sanitize query like query="blinding lights"
@@ -244,6 +262,7 @@ def spotify_play_query(
             f"Playing: {first.get('name')} – {', '.join(a.get('name') for a in first.get('artists', []))}"
         )
     except Exception as e:
+        log.exception("spotify_play_query: start_playback failed")
         return _err(str(e))
 
 
@@ -286,6 +305,7 @@ def spotify_list_devices() -> str:
         }
         for d in devices
     ]
+    log.debug("spotify_list_devices: %d devices", len(simple))
     return str(simple)
 
 
@@ -312,15 +332,23 @@ def spotify_shuffle(state: str, device: Optional[str] = None) -> str:
     if not device_id:
         return _err("No active Spotify devices available. Open Spotify on a device.")
 
-    s = state.lower().strip()
-    if s not in {"on", "off"}:
-        return _err("Invalid state. Use 'on' or 'off'.")
-
-    shuffle_enabled = s == "on"
+    # Be tolerant to inputs like "state=on" or quoted variants
+    cleaned = clean_kv_input(state, expected_key="state")
+    cleaned = strip_wrapping_quotes(cleaned).strip()
+    # Accept common bool synonyms via existing helper
+    from_value = _parse_bool(cleaned)
+    if from_value is None:
+        s = cleaned.lower()
+        if s not in {"on", "off"}:
+            return _err("Invalid state. Use 'on' or 'off'.")
+        shuffle_enabled = s == "on"
+    else:
+        shuffle_enabled = bool(from_value)
     try:
         sp.shuffle(shuffle_enabled, device_id=device_id)
         return _ok(f"Shuffle {'enabled' if shuffle_enabled else 'disabled'}")
     except Exception as e:
+        log.exception("spotify_shuffle failed")
         return _err(str(e))
 
 
@@ -336,14 +364,18 @@ def spotify_repeat(state: str, device: Optional[str] = None) -> str:
     if not device_id:
         return _err("No active Spotify devices available. Open Spotify on a device.")
 
-    s = state.lower().strip()
-    if s not in {"off", "track", "context"}:
+    # Tolerate inputs like "state=track" and normalize
+    cleaned = clean_kv_input(state, expected_key="state")
+    cleaned = strip_wrapping_quotes(cleaned).strip()
+    mode = _parse_repeat_arg(cleaned)
+    if mode is None:
         return _err("Invalid state. Use 'off', 'track', or 'context'.")
 
     try:
-        sp.repeat(s, device_id=device_id)
-        return _ok(f"Repeat set to {s}")
+        sp.repeat(mode, device_id=device_id)
+        return _ok(f"Repeat set to {mode}")
     except Exception as e:
+        log.exception("spotify_repeat failed")
         return _err(str(e))
 
 
@@ -364,6 +396,7 @@ def spotify_play_best_playlist(
     device_id = pick_device(sp, preferred=device)
     if not device_id:
         return _err("No active Spotify devices available. Open Spotify on a device.")
+    log.debug("spotify_play_best_playlist: device_id=%s", device_id)
 
     # Handle shuffle setting if provided
     shuffle_choice = _parse_shuffle_arg(shuffle)
@@ -373,6 +406,7 @@ def spotify_play_best_playlist(
         try:
             sp.shuffle(shuffle_choice, device_id=device_id)
         except Exception as e:
+            log.exception("spotify_play_best_playlist: shuffle failed")
             return _err(str(e))
 
     # Handle repeat setting if provided
@@ -383,12 +417,14 @@ def spotify_play_best_playlist(
         try:
             sp.repeat(repeat_mode, device_id=device_id)
         except Exception as e:
+            log.exception("spotify_play_best_playlist: repeat failed")
             return _err(str(e))
 
     q = strip_wrapping_quotes(clean_kv_input(query, expected_key="query"))
     try:
         res = sp.search(q=q, type="playlist", limit=1) or {}
     except Exception as e:
+        log.exception("spotify_play_best_playlist: search failed")
         return _err(str(e))
     playlists = res.get("playlists", {}) if isinstance(res, dict) else {}
     items = playlists.get("items", []) if isinstance(playlists, dict) else []
@@ -409,6 +445,7 @@ def spotify_play_best_playlist(
         sp.start_playback(device_id=device_id, context_uri=uri)
         return _ok(f"Playing playlist: {pl.get('name')}")
     except Exception as e:
+        log.exception("spotify_play_best_playlist: start_playback failed")
         return _err(str(e))
 
 
@@ -453,6 +490,7 @@ def spotify_list_my_playlists(params: str = "") -> str:
     try:
         res = sp.current_user_playlists(limit=limit, offset=offset) or {}
     except Exception as e:
+        log.exception("spotify_list_my_playlists failed")
         return _err(str(e))
     items = res.get("items", []) if isinstance(res, dict) else []
     simplified = []
@@ -468,6 +506,12 @@ def spotify_list_my_playlists(params: str = "") -> str:
                 "owner": (pl.get("owner", {}) or {}).get("display_name"),
             }
         )
+    log.debug(
+        "spotify_list_my_playlists: limit=%d offset=%d returned=%d",
+        limit,
+        offset,
+        len(simplified),
+    )
     return str(simplified)
 
 
@@ -560,6 +604,7 @@ def spotify_play_my_playlist(
         sp.start_playback(device_id=device_id, context_uri=uri)
         return _ok(f"Playing playlist: {(pl or {}).get('name')}")
     except Exception as e:
+        log.exception("spotify_play_my_playlist failed")
         return _err(str(e))
 
 
@@ -604,6 +649,7 @@ def spotify_play_artist(
     try:
         res = sp.search(q=q, type="artist", limit=1) or {}
     except Exception as e:
+        log.exception("spotify_play_artist: search failed")
         return _err(str(e))
     artists = res.get("artists", {}) if isinstance(res, dict) else {}
     items = artists.get("items", []) if isinstance(artists, dict) else []
@@ -652,6 +698,7 @@ def spotify_play_artist(
             sp.start_playback(device_id=device_id, context_uri=artist_uri)
         return _ok(f"Playing artist: {artist.get('name')} ({m})")
     except Exception as e:
+        log.exception("spotify_play_artist: start_playback failed")
         return _err(str(e))
 
 
